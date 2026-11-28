@@ -17,6 +17,7 @@ use utoipa::OpenApi;
     ),
     paths(
         crate::handlers::health,
+        crate::status::operational_status,
         crate::admin::render_page,
         crate::handlers::list_problems,
         crate::handlers::confirm_problem,
@@ -31,6 +32,7 @@ use utoipa::OpenApi;
         crate::handlers::promote_cluster,
     ),
     components(schemas(
+        crate::status::OperationalStatus,
         crate::embedding::LookupRequest,
         crate::embedding::LookupAnswer,
         crate::embedding::Candidate,
@@ -46,6 +48,7 @@ use utoipa::OpenApi;
     )),
     tags(
         (name = "health", description = "Liveness"),
+        (name = "status", description = "Operational lags"),
         (name = "problems", description = "Problems"),
         (name = "reembed", description = "The explicit embedding-model migration"),
         (name = "kedb", description = "The known error database"),
