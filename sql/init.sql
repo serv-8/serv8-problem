@@ -243,6 +243,11 @@ GRANT USAGE ON SCHEMA problem TO serv8_problem_service;
 GRANT SELECT, INSERT, UPDATE, DELETE ON
     problem.problems, problem.known_errors, problem.problem_incident_links,
     problem.clusters, problem.incident_embeddings, problem.embedding_migrations,
-    problem.outbox,
-    problem.audit_journal
+    problem.outbox
+    TO serv8_problem_service;
+
+-- The audit journal is append-only to the service and updatable only for
+-- the relay watermark. No DELETE: an audit trail that can be deleted is
+-- not an audit trail, and the pusher is what marks a row delivered.
+GRANT SELECT, INSERT, UPDATE (pushed, pushed_at) ON problem.audit_journal
     TO serv8_problem_service;

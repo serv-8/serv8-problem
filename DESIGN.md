@@ -10,7 +10,8 @@ Serv8:Problem owns PM: problem records, the recurring-incident clustering that
 produces them, and the Known Error Database (KEDB) that ISRM triage queries.
 
 **Owns:** `problem` schema - `problems`, `known_errors`, `problem_incident_links`,
-`clusters`, `incident_embeddings`, `outbox`, `audit_journal`.
+`clusters`, `incident_embeddings`, `embedding_migrations`, `outbox`,
+`audit_journal`.
 
 **Does not own:** the incident records (`serv8:ticket`), the embedding model
 (`sentin8-ai`, called for inference), the change that fixes the root cause
@@ -193,6 +194,7 @@ erDiagram
 | `known_errors` | env-scoped | `published` is the only state triage can match; publishing is a human or gated action |
 | `problem_incident_links` | env-scoped | Unique per `(problem_id, incident_id)` |
 | `clusters` | env-scoped | A cluster is a working set; it does not become a problem without the promotion guard |
+| `embedding_migrations` | env-scoped | The re-embed operator run: target model, progress, state. One row in `running` at a time, because two runs interleave vectors from two models and leave the table in a state nobody can name |
 | `incident_embeddings` | env-scoped | Vector dimension fixed by the embedding model; `incident_id` unique so a re-close updates in place |
 
 The embedding dimension is declared once in the schema and in the ai
