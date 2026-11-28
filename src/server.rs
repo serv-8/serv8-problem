@@ -53,6 +53,7 @@ pub fn routes(router: axum::Router<AppState>) -> axum::Router<AppState> {
 
     router
         .route("/v1/health", get(handlers::health))
+        .route("/v1/admin/ui/{page}", get(crate::admin::render_page))
         .route("/v1/problems", get(handlers::list_problems))
         .route("/v1/problems/{id}/confirm", post(handlers::confirm_problem))
         .route("/v1/known-errors", post(handlers::draft_known_error))
