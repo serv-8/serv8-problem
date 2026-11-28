@@ -1,0 +1,17 @@
+{
+  "vertical": "serv8",
+  "services": [
+    {
+      "service_type": "serv8:problem",
+      "binary": "serv8-problem",
+      "subdomain": "problem",
+      "health_path": "/v1/health",
+      "exposure": "internal",
+      "start_priority": 30,
+      "telemetry_property": {
+        "slug": "problem",
+        "name": "Serv8:Problem Telemetry"
+      }
+    }
+  ]
+}
