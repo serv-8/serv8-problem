@@ -1,0 +1,884 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Serv8:Problem",
+    "description": "Recurrence clustering over closed incidents, problems that only exist through a recorded promotion decision, and a known error database whose published workarounds triage may apply.",
+    "license": {
+      "name": "Apache-2.0"
+    },
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/v1/admin/ui/{page}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Render one page definition.",
+        "description": "An unknown route is a 404 rather than a blank page, because Dash builds its\nsidebar from the same list and a route that is not in it is a bug rather than a\nuser gesture.",
+        "operationId": "render_page",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "path",
+            "description": "Page route",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The page definition"
+          },
+          "404": {
+            "description": "No such page"
+          }
+        },
+        "security": [
+          {
+            "serv8:problem:admin": []
+          }
+        ]
+      }
+    },
+    "/v1/clusters": {
+      "get": {
+        "tags": [
+          "clusters"
+        ],
+        "summary": "List clusters.",
+        "operationId": "list_clusters",
+        "responses": {
+          "200": {
+            "description": "Clusters"
+          }
+        },
+        "security": [
+          {
+            "serv8:problem:cluster:read": []
+          }
+        ]
+      }
+    },
+    "/v1/clusters/{id}/promote": {
+      "post": {
+        "tags": [
+          "clusters"
+        ],
+        "summary": "Promote a cluster to a problem.",
+        "description": "The promotion guard: a cluster never becomes a problem automatically, so a\nfalse correlation cannot create a phantom problem.",
+        "operationId": "promote_cluster",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Cluster id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromoteClusterBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Problem created"
+          },
+          "409": {
+            "description": "The cluster is already promoted or below threshold"
+          }
+        },
+        "security": [
+          {
+            "serv8:problem:cluster:promote": []
+          }
+        ]
+      }
+    },
+    "/v1/health": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Liveness probe.",
+        "operationId": "health",
+        "responses": {
+          "200": {
+            "description": "Service is alive"
+          }
+        }
+      }
+    },
+    "/v1/internal/reembed": {
+      "get": {
+        "tags": [
+          "reembed"
+        ],
+        "summary": "Read a run's progress.",
+        "description": "Progress is reported rather than inferred: an operator running a re-embed at\nnight needs to know whether to wait or go home, and \"it is running\" does not\nanswer that.",
+        "operationId": "reembed_progress",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "query",
+            "description": "Run id, or the most recent",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Progress",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReembedProgress"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such run"
+          }
+        },
+        "security": [
+          {
+            "serv8:problem:embedding:operate": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "reembed"
+        ],
+        "summary": "Start a re-embed.",
+        "description": "Explicit by design: nothing triggers this automatically, because a model change\nis a decision rather than an event. Starting a second run while one is in\nflight is refused, because two runs would interleave rows from two models and\nthe table's state would be unnameable.",
+        "operationId": "start_reembed",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReembedStartBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Run started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReembedProgress"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A run is already in flight"
+          }
+        },
+        "security": [
+          {
+            "serv8:problem:embedding:operate": []
+          }
+        ]
+      }
+    },
+    "/v1/internal/reembed/advance": {
+      "post": {
+        "tags": [
+          "reembed"
+        ],
+        "summary": "Advance a run's progress.",
+        "description": "The advance is a conditional update, so two workers cannot both claim the same\nrows and report double progress. A run that reaches its total completes; a run\nthat is paused keeps its position, which is what makes it resumable rather\nthan restartable.",
+        "operationId": "advance_reembed",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReembedAdvanceBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Progress recorded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReembedProgress"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such run"
+          },
+          "409": {
+            "description": "The run is not in a state that can advance"
+          }
+        },
+        "security": [
+          {
+            "serv8:problem:embedding:operate": []
+          }
+        ]
+      }
+    },
+    "/v1/internal/status": {
+      "get": {
+        "tags": [
+          "status"
+        ],
+        "summary": "Report the operational lags.",
+        "description": "Read-only and cheap: three aggregate queries over indexed predicates. It is\nsafe to poll on a short interval, which is what makes it useful as a health\nsignal rather than something an operator remembers to look at.",
+        "operationId": "operational_status",
+        "responses": {
+          "200": {
+            "description": "Operational lag report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationalStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/known-errors": {
+      "post": {
+        "tags": [
+          "kedb"
+        ],
+        "summary": "Draft a known error. A draft is never offered to triage.",
+        "operationId": "draft_known_error",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KnownErrorBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Drafted"
+          }
+        },
+        "security": [
+          {
+            "serv8:problem:kedb:write": []
+          }
+        ]
+      }
+    },
+    "/v1/known-errors/lookup": {
+      "post": {
+        "tags": [
+          "kedb"
+        ],
+        "summary": "Look up a published workaround for triage.",
+        "description": "Read-only, bounded and filtered to published records. A weak match returns no\nsuggestion rather than a poor one, and a KEDB outage never blocks intake.",
+        "operationId": "lookup_known_error",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LookupBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "At most one match, or none"
+          }
+        },
+        "security": [
+          {
+            "serv8:problem:kedb:lookup": []
+          }
+        ]
+      }
+    },
+    "/v1/known-errors/match": {
+      "post": {
+        "tags": [
+          "kedb"
+        ],
+        "summary": "Look up a published workaround, degrading to a bounded scan when needed.",
+        "description": "The index is tried first. When it is missing - because a migration has not\nrun, because it was dropped for maintenance, because the extension was\nupgraded - the fallback answers from the table. The fallback does not pretend\nto be the index: it reports `path: exact_scan`, `bounded: true` and the window\nit used.",
+        "operationId": "match_known_error",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LookupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "At most one candidate, or none",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LookupAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The embedding has the wrong dimension, or the model is mid-migration"
+          }
+        },
+        "security": [
+          {
+            "serv8:problem:kedb:lookup": []
+          }
+        ]
+      }
+    },
+    "/v1/known-errors/{id}/publish": {
+      "post": {
+        "tags": [
+          "kedb"
+        ],
+        "summary": "Publish a known error.",
+        "description": "Publishing is a human decision: a wrong workaround is worse than no\nworkaround. The storage trigger refuses a publication with no named manager.",
+        "operationId": "publish_known_error",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Known error id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published"
+          },
+          "404": {
+            "description": "No draft with this id"
+          }
+        },
+        "security": [
+          {
+            "serv8:problem:kedb:publish": []
+          }
+        ]
+      }
+    },
+    "/v1/problems": {
+      "get": {
+        "tags": [
+          "problems"
+        ],
+        "summary": "List problems.",
+        "operationId": "list_problems",
+        "responses": {
+          "200": {
+            "description": "Problems"
+          }
+        },
+        "security": [
+          {
+            "serv8:problem:problem:read": []
+          }
+        ]
+      }
+    },
+    "/v1/problems/{id}/confirm": {
+      "post": {
+        "tags": [
+          "problems"
+        ],
+        "summary": "Confirm a candidate problem.",
+        "description": "A problem manager accepts it. The confirmation is what turns a correlation\ninto a real problem, so the caller's identity is the authority.",
+        "operationId": "confirm_problem",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Problem id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmProblemBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Confirmed"
+          },
+          "409": {
+            "description": "The problem is not a candidate"
+          }
+        },
+        "security": [
+          {
+            "serv8:problem:problem:confirm": []
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Candidate": {
+        "type": "object",
+        "description": "One candidate a lookup found.",
+        "required": [
+          "known_error_id",
+          "workaround",
+          "similarity"
+        ],
+        "properties": {
+          "known_error_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The known error."
+          },
+          "similarity": {
+            "type": "number",
+            "format": "float",
+            "description": "How close it is, in `[-1, 1]`."
+          },
+          "workaround": {
+            "type": "string",
+            "description": "Its workaround."
+          }
+        }
+      },
+      "ConfirmProblemBody": {
+        "type": "object",
+        "description": "The body for confirming a problem.",
+        "properties": {
+          "root_cause": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The identified cause."
+          }
+        }
+      },
+      "KnownErrorBody": {
+        "type": "object",
+        "description": "The body for drafting a known error.",
+        "required": [
+          "problem_id",
+          "symptom",
+          "workaround"
+        ],
+        "properties": {
+          "problem_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The problem it belongs to."
+          },
+          "symptom": {
+            "type": "string",
+            "description": "What the user sees."
+          },
+          "workaround": {
+            "type": "string",
+            "description": "What to do about it."
+          }
+        }
+      },
+      "LookupAnswer": {
+        "type": "object",
+        "description": "The answer to a lookup.",
+        "required": [
+          "path",
+          "bounded",
+          "scanned"
+        ],
+        "properties": {
+          "bounded": {
+            "type": "boolean",
+            "description": "Whether the answer came from a bounded window rather than the whole\ncorpus.\n\nA caller that does not know this will read \"no match\" as \"nothing has\never matched\", when the truth is \"nothing in the window matched\"."
+          },
+          "candidate": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Candidate",
+                "description": "The best candidate, when one cleared the threshold.\n\nA weak match is reported as no match: a poor suggestion is worse than\nnone, because an agent will act on it."
+              }
+            ]
+          },
+          "degraded_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the degraded path was taken, when it was."
+          },
+          "path": {
+            "$ref": "#/components/schemas/LookupPath",
+            "description": "How the answer was reached."
+          },
+          "scanned": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The rows the scan actually compared.",
+            "minimum": 0
+          },
+          "window_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The window, in days, when the scan was bounded."
+          }
+        }
+      },
+      "LookupBody": {
+        "type": "object",
+        "description": "The triage lookup request.",
+        "required": [
+          "min_similarity"
+        ],
+        "properties": {
+          "item_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The service the incoming incident concerns."
+          },
+          "min_similarity": {
+            "type": "number",
+            "format": "float",
+            "description": "The similarity threshold a match must clear."
+          }
+        }
+      },
+      "LookupPath": {
+        "type": "string",
+        "description": "How a lookup answered.",
+        "enum": [
+          "indexed",
+          "exact_scan"
+        ]
+      },
+      "LookupRequest": {
+        "type": "object",
+        "description": "The body for a lookup that may degrade.",
+        "required": [
+          "embedding",
+          "min_similarity"
+        ],
+        "properties": {
+          "embedding": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "description": "The query embedding, when the caller has one."
+          },
+          "item_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The service the incident concerns, when it is known."
+          },
+          "min_similarity": {
+            "type": "number",
+            "format": "float",
+            "description": "The similarity threshold a match must clear."
+          }
+        }
+      },
+      "OperationalStatus": {
+        "type": "object",
+        "description": "The operational lag report.",
+        "required": [
+          "service",
+          "outbox_pending",
+          "outbox_exhausted",
+          "journal_pending",
+          "dlq_depth",
+          "degraded"
+        ],
+        "properties": {
+          "consumer_lag_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How long since the service last took in an external signal, in seconds.\n\n`None` for a service that takes no external signal stream. That is the\nhonest answer: a zero would claim a check nobody performs."
+          },
+          "degraded": {
+            "type": "boolean",
+            "description": "Whether any of the three lags has crossed its warning threshold."
+          },
+          "dlq_depth": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The depth of the dead-letter queue, when this service declares one.\n\nA depth rather than a flag: a queue with one stuck message is a puzzle and\na queue with ten thousand is an outage, and the two want different\nattention.",
+            "minimum": 0
+          },
+          "journal_lag_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The oldest unpushed audit row, in seconds."
+          },
+          "journal_pending": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many audit rows are waiting.",
+            "minimum": 0
+          },
+          "outbox_exhausted": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many have exhausted their retry budget.",
+            "minimum": 0
+          },
+          "outbox_lag_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The oldest unrelayed event, in seconds.\n\n`None` means nothing is waiting, which is the healthy answer and is\ndifferent from zero - zero would mean the oldest event has just arrived."
+          },
+          "outbox_pending": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many events are waiting.",
+            "minimum": 0
+          },
+          "service": {
+            "type": "string",
+            "description": "The service that answered."
+          }
+        }
+      },
+      "ProblemView": {
+        "type": "object",
+        "description": "A problem as the API exposes it.",
+        "required": [
+          "id",
+          "title",
+          "state",
+          "occurrence_count"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The problem."
+          },
+          "occurrence_count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many distinct incidents it explains."
+          },
+          "root_cause": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The identified cause."
+          },
+          "state": {
+            "type": "string",
+            "description": "`candidate`, `confirmed`, `resolved` or `closed`."
+          },
+          "title": {
+            "type": "string",
+            "description": "Its summary."
+          }
+        }
+      },
+      "PromoteClusterBody": {
+        "type": "object",
+        "description": "The body for promoting a cluster.",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "The title of the problem to create."
+          }
+        }
+      },
+      "ReembedAdvanceBody": {
+        "type": "object",
+        "description": "The body for advancing a run.",
+        "required": [
+          "id",
+          "completed",
+          "state"
+        ],
+        "properties": {
+          "completed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many rows this batch completed."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The run being advanced."
+          },
+          "state": {
+            "type": "string",
+            "description": "`running`, `paused`, `completed` or `failed`."
+          }
+        }
+      },
+      "ReembedProgress": {
+        "type": "object",
+        "description": "The state of a re-embed run.",
+        "required": [
+          "id",
+          "target_model",
+          "state",
+          "done",
+          "total",
+          "percent",
+          "started_at",
+          "updated_at"
+        ],
+        "properties": {
+          "done": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many rows are done."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The run."
+          },
+          "percent": {
+            "type": "number",
+            "format": "double",
+            "description": "How far through, as a percentage."
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it started."
+          },
+          "state": {
+            "type": "string",
+            "description": "`running`, `paused`, `completed` or `failed`."
+          },
+          "target_model": {
+            "type": "string",
+            "description": "The model the vectors are being produced by."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many rows the run covers."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it last moved."
+          }
+        }
+      },
+      "ReembedStartBody": {
+        "type": "object",
+        "description": "The body for starting a re-embed.",
+        "required": [
+          "target_model"
+        ],
+        "properties": {
+          "target_model": {
+            "type": "string",
+            "description": "The model being moved to. Recorded so the run says what it is doing."
+          }
+        }
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "health",
+      "description": "Liveness"
+    },
+    {
+      "name": "status",
+      "description": "Operational lags"
+    },
+    {
+      "name": "problems",
+      "description": "Problems"
+    },
+    {
+      "name": "reembed",
+      "description": "The explicit embedding-model migration"
+    },
+    {
+      "name": "kedb",
+      "description": "The known error database"
+    },
+    {
+      "name": "clusters",
+      "description": "Recurrence clusters"
+    }
+  ]
+}
