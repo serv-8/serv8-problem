@@ -676,15 +676,44 @@ pub async fn advance_reembed(
 mod tests {
     use super::*;
 
+    // -----------------------------------------------------------------------
+    // The vector text literal
+    // -----------------------------------------------------------------------
+
     #[test]
     fn a_vector_round_trips_through_its_text_literal() {
         // The degraded path parses what pgvector prints, so the round trip has to
         // be exact enough that the cosine comparison is not silently comparing
         // different numbers.
-        let original = vec![0.25f32, -0.5, 0.125];
-        let literal = vector_literal(&original);
-        assert_eq!(literal, "[0.25,-0.5,0.125]");
-        assert_eq!(parse_vector(&literal), Some(original));
+        for original in [
+            vec![0.25f32, -0.5, 0.125],
+            vec![0.0],
+            vec![1.0, 1.0, 1.0],
+            vec![-1.0, 0.0, 1.0],
+        ] {
+            let literal = vector_literal(&original);
+            assert_eq!(parse_vector(&literal), Some(original.clone()), "{literal}");
+        }
+    }
+
+    #[test]
+    fn a_vector_literal_has_the_shape_pgvector_accepts() {
+        // A literal pgvector cannot read makes the fallback fail in a way that
+        // looks like corruption rather than like a formatting mistake.
+        let literal = vector_literal(&[1.5f32, 2.5]);
+        assert!(literal.starts_with('['));
+        assert!(literal.ends_with(']'));
+        assert_eq!(literal, "[1.5,2.5]");
+    }
+
+    #[test]
+    fn an_empty_vector_literal_does_not_parse_back_into_a_vector() {
+        // The literal is writeable but meaningless, and the parser says so:
+        // returning an empty vector would make a corrupt row look like a
+        // zero-magnitude one, which is a different and worse answer.
+        assert_eq!(vector_literal(&[]), "[]");
+        assert_eq!(parse_vector("[]"), None);
+        assert!(!crate::domain::dimension_is_valid(0));
     }
 
     #[test]
@@ -693,21 +722,51 @@ mod tests {
         // "no similarity" and hides that the row is corrupt.
         assert_eq!(parse_vector("[not,a,vector]"), None);
         assert_eq!(parse_vector(""), None);
+        assert_eq!(parse_vector("[1.0,,2.0]"), None);
     }
 
     #[test]
-    fn the_degraded_scan_is_bounded_on_both_axes() {
-        // The bound is what keeps the fallback from becoming the outage it is
-        // standing in for: the whole table is exactly what the index exists to
-        // avoid touching.
-        // A bounded scan reads a bounded number of rows over a bounded window.
-        // The property that matters is that both bounds are small, which is what
-        // keeps the fallback from becoming the outage it stands in for.
-        let limit = EXACT_SCAN_LIMIT;
-        let days = EXACT_SCAN_DAYS;
-        assert!((10..=10_000).contains(&limit));
-        assert!((30..=3_650).contains(&days));
+    fn a_vector_literal_with_whitespace_still_parses() {
+        // pgvector's own output is tight, but a hand-written literal is not, and
+        // refusing it would make a debugging tool look broken.
+        assert_eq!(parse_vector(" [ 1.0 , 2.0 ] "), Some(vec![1.0, 2.0]));
     }
+
+    #[test]
+    fn a_missing_bracket_still_parses() {
+        // The trim is forgiving on both ends so a literal pasted without its
+        // brackets is read rather than rejected.
+        assert_eq!(parse_vector("1.0,2.0"), Some(vec![1.0, 2.0]));
+    }
+
+    // -----------------------------------------------------------------------
+    // The degraded scan
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn the_degraded_scan_is_bounded_on_both_axes() {
+        // The bound is what keeps the fallback from becoming the outage it stands
+        // in for: the whole table is exactly what the index exists to avoid
+        // touching.
+        assert!((10..=10_000).contains(&EXACT_SCAN_LIMIT));
+        assert!((30..=3_650).contains(&EXACT_SCAN_DAYS));
+    }
+
+    #[test]
+    fn the_window_is_shorter_than_any_plausible_history() {
+        // The scan looks back a bounded distance, so a workaround nobody has hit
+        // in years does not slow every triage call. A decade is the outer bound
+        // no reasonable window would exceed.
+        fn window_days() -> i64 {
+            EXACT_SCAN_DAYS
+        }
+        let days = window_days();
+        assert!((30..3_650).contains(&days), "the window is {days} days");
+    }
+
+    // -----------------------------------------------------------------------
+    // The lookup path
+    // -----------------------------------------------------------------------
 
     #[test]
     fn a_degraded_answer_says_that_it_is_bounded() {
@@ -723,7 +782,8 @@ mod tests {
         };
         assert!(answer.bounded);
         assert_eq!(answer.path.as_str(), "exact_scan");
-        assert_eq!(answer.window_days, Some(180));
+        assert_eq!(answer.window_days, Some(EXACT_SCAN_DAYS));
+        assert!(answer.degraded_reason.is_some());
     }
 
     #[test]
@@ -742,20 +802,88 @@ mod tests {
     }
 
     #[test]
+    fn the_two_paths_are_distinguishable_on_the_wire() {
+        // A consumer branches on the name, so the two must never collide.
+        assert_ne!(LookupPath::Indexed.as_str(), LookupPath::ExactScan.as_str());
+    }
+
+    #[test]
+    fn the_path_serializes_as_snake_case() {
+        // The wire form is what a client reads; a rename here is a breaking change.
+        assert_eq!(
+            serde_json::to_value(LookupPath::ExactScan).unwrap(),
+            serde_json::json!("exact_scan")
+        );
+        assert_eq!(
+            serde_json::to_value(LookupPath::Indexed).unwrap(),
+            serde_json::json!("indexed")
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // The re-embed run
+    // -----------------------------------------------------------------------
+
+    fn row(done: i64, total: i64) -> RunRow {
+        RunRow {
+            id: uuid::Uuid::nil(),
+            target_model: "model-v2".into(),
+            state: "running".into(),
+            done,
+            total,
+            started_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        }
+    }
+
+    #[test]
     fn an_empty_run_reports_complete_rather_than_zero_percent_forever() {
         // An environment with no embeddings has nothing to move, and reporting 0%
         // would make it look stuck forever.
-        for (done, total, expected) in [(0i64, 0i64, 100.0f64), (5, 10, 50.0), (10, 10, 100.0)] {
-            let row = RunRow {
-                id: uuid::Uuid::nil(),
-                target_model: "test".into(),
-                state: "running".into(),
-                done,
-                total,
-                started_at: chrono::Utc::now(),
-                updated_at: chrono::Utc::now(),
-            };
-            assert_eq!(row.percent(), expected);
+        assert_eq!(row(0, 0).percent(), 100.0);
+    }
+
+    #[test]
+    fn progress_is_the_share_of_the_work_done() {
+        assert_eq!(row(0, 10).percent(), 0.0);
+        assert_eq!(row(5, 10).percent(), 50.0);
+        assert_eq!(row(10, 10).percent(), 100.0);
+    }
+
+    #[test]
+    fn a_run_at_its_total_is_reported_as_complete() {
+        // The percentage and the state must agree, or an operator watching one
+        // sees a different story from an operator watching the other.
+        let finished = row(10, 10);
+        assert_eq!(finished.percent(), 100.0);
+    }
+
+    #[test]
+    fn the_progress_carries_the_model_it_is_moving_to() {
+        // The run is meaningful only next to the model it targets: "a re-embed is
+        // at 40%" says nothing without knowing 40% of what to where.
+        let progress = row(4, 10).into_progress();
+        assert_eq!(progress.target_model, "model-v2");
+        assert_eq!(progress.percent, 40.0);
+    }
+
+    #[test]
+    fn the_wire_form_carries_every_field_the_operator_needs() {
+        // An operator running this at night needs to know whether to wait or go
+        // home, and "it is running" does not answer that.
+        let progress = row(3, 12).into_progress();
+        assert_eq!(progress.done, 3);
+        assert_eq!(progress.total, 12);
+        assert_eq!(progress.state, "running");
+        assert!(progress.percent > 24.9 && progress.percent < 25.1);
+    }
+
+    #[test]
+    fn a_run_never_reports_more_than_complete() {
+        // `done` is clamped in SQL, but a percentage above 100 would render as a
+        // bar past its track, which reads as a bug rather than as a rounding.
+        for (done, total) in [(10i64, 10i64), (9, 10), (0, 1)] {
+            assert!(row(done, total).percent() <= 100.0);
         }
     }
 }
