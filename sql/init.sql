@@ -124,6 +124,34 @@ CREATE TRIGGER known_errors_publish
     BEFORE UPDATE ON problem.known_errors
     FOR EACH ROW EXECUTE FUNCTION problem.guard_known_error_publish();
 
+-- ---------------------------------------------------------------------------
+-- embedding_migrations - the re-embed operator run
+-- ---------------------------------------------------------------------------
+-- Changing the embedding model invalidates every stored vector, and vectors from
+-- two models are not comparable - not approximately, not after normalisation - so
+-- the run is explicit, resumable and visible. A lookup refuses while one is in
+-- flight rather than answering with numbers that look like similarity and are
+-- not.
+CREATE TABLE IF NOT EXISTS problem.embedding_migrations (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    env_id          UUID NOT NULL,
+    target_model    TEXT NOT NULL,
+    state           TEXT NOT NULL DEFAULT 'running'
+        CHECK (state IN ('running', 'paused', 'completed', 'failed')),
+    done            BIGINT NOT NULL DEFAULT 0,
+    total           BIGINT NOT NULL DEFAULT 0,
+    started_by      TEXT NOT NULL,
+    started_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- Progress never runs past the work it describes.
+    CONSTRAINT embedding_migrations_progress CHECK (done >= 0 AND done <= total)
+);
+
+-- At most one run in flight. Two would interleave rows from two models and leave
+-- the table in a state nobody can name.
+CREATE UNIQUE INDEX IF NOT EXISTS embedding_migrations_one_running
+    ON problem.embedding_migrations (env_id) WHERE state = 'running';
+
 DO $$
 DECLARE t TEXT;
 BEGIN
@@ -214,6 +242,7 @@ CREATE POLICY audit_journal_dml ON problem.audit_journal
 GRANT USAGE ON SCHEMA problem TO serv8_problem_service;
 GRANT SELECT, INSERT, UPDATE, DELETE ON
     problem.problems, problem.known_errors, problem.problem_incident_links,
-    problem.clusters, problem.incident_embeddings, problem.outbox,
+    problem.clusters, problem.incident_embeddings, problem.embedding_migrations,
+    problem.outbox,
     problem.audit_journal
     TO serv8_problem_service;

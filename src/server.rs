@@ -64,6 +64,18 @@ pub fn routes(router: axum::Router<AppState>) -> axum::Router<AppState> {
             "/v1/known-errors/lookup",
             post(handlers::lookup_known_error),
         )
+        .route(
+            "/v1/known-errors/match",
+            post(crate::embedding::match_known_error),
+        )
+        .route(
+            "/v1/internal/reembed",
+            get(crate::embedding::reembed_progress).post(crate::embedding::start_reembed),
+        )
+        .route(
+            "/v1/internal/reembed/advance",
+            post(crate::embedding::advance_reembed),
+        )
         .route("/v1/clusters", get(handlers::list_clusters))
         .route("/v1/clusters/{id}/promote", post(handlers::promote_cluster))
         .route(

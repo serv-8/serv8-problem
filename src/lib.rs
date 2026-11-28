@@ -15,6 +15,8 @@
 pub mod auth;
 /// Pure domain logic.
 pub mod domain;
+/// The degraded lookup path and the re-embed operator run.
+pub mod embedding;
 /// HTTP handlers.
 pub mod handlers;
 /// OpenAPI spec assembly.
