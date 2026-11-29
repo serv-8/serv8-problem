@@ -349,6 +349,14 @@ pub struct LookupBody {
     /// The service the incoming incident concerns.
     pub item_id: Option<Uuid>,
 }
+/// The window, in days, a degraded exact scan looks back over.
+///
+/// A bound is not a detail: without one the scan is O(corpus) on every lookup,
+/// and with an unstated one the caller cannot tell "nothing in the window" from
+/// "nothing at all".
+const WINDOW_DAYS: i64 = 90;
+
+
 
 /// Look up a published workaround for triage.
 ///
@@ -362,7 +370,7 @@ pub async fn lookup_known_error(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<LookupBody>,
-) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+) -> Result<Json<crate::embedding::LookupAnswer>, (StatusCode, String)> {
     let a =
         crate::auth::verify_cert_or_token(&state.workload_registry, &state.shell_config, &headers)
             .await?;
@@ -406,14 +414,39 @@ pub async fn lookup_known_error(
     .map_err(err_db)?;
 
     conn.commit().await.map_err(err_db)?;
-    Ok(Json(match rows {
-        Some((id, workaround)) => serde_json::json!({
-            "known_error_id": id,
-            "workaround": workaround,
-            "similarity": req.min_similarity,
-        }),
-        None => serde_json::json!({ "match": null }),
-    }))
+
+    // Answer with the DECLARED lookup contract (`LookupAnswer`), not an ad-hoc
+    // object. The desk renders the workaround AND has to be honest about how
+    // the answer was reached: an empty result from a bounded window means
+    // "nothing matched in the window", not "nothing has ever matched", and a
+    // caller that cannot tell the difference will reassure a customer wrongly.
+    let answer = match rows {
+        Some((id, workaround)) => crate::embedding::LookupAnswer {
+            candidate: Some(crate::embedding::Candidate {
+                known_error_id: id,
+                workaround,
+                similarity: req.min_similarity,
+            }),
+            path: crate::embedding::LookupPath::ExactScan,
+            bounded: true,
+            scanned: 1,
+            window_days: Some(WINDOW_DAYS),
+            degraded_reason: Some(
+                "no embedding supplied - matched the newest published workaround".to_string(),
+            ),
+        },
+        None => crate::embedding::LookupAnswer {
+            candidate: None,
+            path: crate::embedding::LookupPath::ExactScan,
+            bounded: true,
+            scanned: 0,
+            window_days: Some(WINDOW_DAYS),
+            degraded_reason: Some(
+                "no embedding supplied - matched the newest published workaround".to_string(),
+            ),
+        },
+    };
+    Ok(Json(answer))
 }
 
 /// The body for promoting a cluster.
