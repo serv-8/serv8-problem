@@ -105,16 +105,109 @@ const POLICIES: &[PolicySetDecl] = &[PolicySetDecl {
     policies: r#"
 permit(
     principal,
-    action,
+    action == Action::"serv8:problem:problem:read",
     resource
 ) when {
     principal.env_id != ""
-    && principal.scopes.contains("serv8:problem:admin")
+    && (principal.scopes.contains("serv8:problem:problem:read")
+        || principal.scopes.contains("serv8:problem:admin"))
+};
+
+permit(
+    principal,
+    action == Action::"serv8:problem:problem:write",
+    resource
+) when {
+    principal.scopes.contains("serv8:problem:problem:write")
+    || principal.scopes.contains("serv8:problem:admin")
+};
+
+permit(
+    principal,
+    action == Action::"serv8:problem:problem:confirm",
+    resource
+) when {
+    principal.scopes.contains("serv8:problem:problem:confirm")
+    || principal.scopes.contains("serv8:problem:admin")
+};
+
+permit(
+    principal,
+    action == Action::"serv8:problem:problem:resolve",
+    resource
+) when {
+    principal.scopes.contains("serv8:problem:problem:resolve")
+    || principal.scopes.contains("serv8:problem:admin")
+};
+
+permit(
+    principal,
+    action == Action::"serv8:problem:kedb:read",
+    resource
+) when {
+    principal.env_id != ""
+    && (principal.scopes.contains("serv8:problem:kedb:read")
+        || principal.scopes.contains("serv8:problem:admin"))
+};
+
+permit(
+    principal,
+    action == Action::"serv8:problem:kedb:write",
+    resource
+) when {
+    principal.scopes.contains("serv8:problem:kedb:write")
+    || principal.scopes.contains("serv8:problem:admin")
+};
+
+permit(
+    principal,
+    action == Action::"serv8:problem:kedb:publish",
+    resource
+) when {
+    principal.scopes.contains("serv8:problem:kedb:publish")
+    || principal.scopes.contains("serv8:problem:admin")
+};
+
+permit(
+    principal,
+    action == Action::"serv8:problem:cluster:read",
+    resource
+) when {
+    principal.env_id != ""
+    && (principal.scopes.contains("serv8:problem:cluster:read")
+        || principal.scopes.contains("serv8:problem:admin"))
+};
+
+permit(
+    principal,
+    action == Action::"serv8:problem:cluster:promote",
+    resource
+) when {
+    principal.scopes.contains("serv8:problem:cluster:promote")
+    || principal.scopes.contains("serv8:problem:admin")
+};
+
+permit(
+    principal,
+    action == Action::"serv8:problem:kedb:lookup",
+    resource
+) when {
+    principal.scopes.contains("serv8:problem:kedb:lookup")
 };
 "#,
     schema: Some(
         r#"entity User { scopes: Set<String>, env_id: String };
-entity Resource;"#,
+entity Resource;
+action "serv8:problem:cluster:promote" appliesTo { principal: [User], resource: [Resource] };
+action "serv8:problem:cluster:read" appliesTo { principal: [User], resource: [Resource] };
+action "serv8:problem:kedb:lookup" appliesTo { principal: [User], resource: [Resource] };
+action "serv8:problem:kedb:publish" appliesTo { principal: [User], resource: [Resource] };
+action "serv8:problem:kedb:read" appliesTo { principal: [User], resource: [Resource] };
+action "serv8:problem:kedb:write" appliesTo { principal: [User], resource: [Resource] };
+action "serv8:problem:problem:confirm" appliesTo { principal: [User], resource: [Resource] };
+action "serv8:problem:problem:read" appliesTo { principal: [User], resource: [Resource] };
+action "serv8:problem:problem:resolve" appliesTo { principal: [User], resource: [Resource] };
+action "serv8:problem:problem:write" appliesTo { principal: [User], resource: [Resource] };"#,
     ),
     mode: "enforced",
     default_enabled: true,
