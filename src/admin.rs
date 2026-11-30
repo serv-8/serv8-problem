@@ -3,35 +3,47 @@
 // SPDX-FileCopyrightText: Copyright Contributors to the Serv8:Problem
 // SPDX-License-Identifier: Apache-2.0
 
-//! The admin UI: remote-widget page definitions.
+//! The admin UI: the field-level view of this service's own records.
 //!
-//! This service declares its pages once in `registration.rs` and renders them
-//! here. Sentin8:Dash reads the declaration to build its sidebar and fetches a page
-//! definition when a route is opened. See `DESIGN.md` section 4.
+//! Sentin8:Dash fetches `GET /v1/admin/ui/{page}` and inflates the definition
+//! into native widgets; the table it draws loads its rows from
+//! `GET /v1/admin/{resource}`, which this module also serves. See `DESIGN.md`
+//! section 4.
+//!
+//! # Two surfaces, two jobs
+//!
+//! The apps are the **role-level** surface: Desk composes cross-record work for
+//! a service-desk agent. These pages are the **field-level** surface: every row
+//! of one resource, with the columns that identify it. Neither is a second
+//! source of truth - both read through the same tables and the same environment
+//! scope, and neither writes around the service that owns the record.
+//!
+//! # Why the row route exists
+//!
+//! The renderer's row loader reads `{ "data": [...] }` (or a resource-keyed
+//! envelope) and falls back to `[data]` for anything else. This service's public
+//! list route answers a bare `Json<Vec<...>>`, which the loader renders as ONE
+//! row of empty cells - an empty environment that looks real. So
+//! `/v1/admin/{resource}` answers the envelope, and the page declares that path.
+//! `Resource::validate` refuses the other one at declaration, which is why the
+//! two can no longer drift apart.
 //!
 //! # Every page renders something
 //!
-//! A page that cannot load its data still returns a definition: an empty state
-//! with a sentence explaining what would be here. An admin screen that returns a
-//! blank panel, or worse an error, when a tenant has not configured something is a
-//! screen that looks broken. The empty state is the most-read state in any admin
-//! console, because it is the one every environment starts in.
-//!
-//! # The definition is data, not markup
-//!
-//! A page is a widget tree that Dash renders natively. Nothing here emits HTML: the
-//! same tree can be rendered by a different host, and a page definition is safe to
-//! log and diff, which is what makes an admin console testable.
+//! A resource with no rows renders the empty state the page declares, naming
+//! what would be there. An admin screen that goes blank - or errors - because a
+//! tenant has not configured something is a screen that looks broken, and the
+//! empty state is the most-read state in any console, because it is the one
+//! every environment starts in.
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use sentin8::sdui::{
-    AdminPage, AdminUiAction, AdminUiActionType, AdminUiPage, AdminUiResponse, SduiWidget,
-    WidgetCard, WidgetContainer, WidgetText, WidgetTextType,
-};
+use serde_json::Value;
 
-use crate::handlers::AppState;
+use serv8::admin_ui::{Action, AdminUiPage, AdminUiResponse, Resource, Rows};
+
+use crate::handlers::{err_db, AppState};
 
 /// The pages this service offers, in sidebar order.
 ///
@@ -41,14 +53,63 @@ use crate::handlers::AppState;
 pub const PAGES: &[(&str, &str)] = &[
     ("problems", "Problems"),
     ("known-errors", "Known errors"),
-    ("clusters", "Clusters"),
+    ("clusters", "Recurrence clusters"),
 ];
+
+/// The resource one page renders.
+///
+/// The columns an operator needs to identify a row, the path the renderer loads
+/// rows from, and the sentence shown when there are none.
+fn resource_for(route: &str) -> Resource {
+    match route {
+        "problems" => {
+            Resource::new("problems", "Problems", "/v1/admin/problems")
+                .column("title", "Title", 320.0)
+                .column("state", "State", 130.0)
+                .column("occurrence_count", "Occurrences", 110.0)
+                .empty(
+                    "No problems",
+                    "No recurrence cluster has been promoted to a problem. \
+                    Clustering runs when incidents close, so this list stays \
+                    empty until incidents have been resolved.",
+                )
+        }
+        "known-errors" => {
+            Resource::new("known-errors", "Known errors", "/v1/admin/known-errors")
+                .column("symptom", "Symptom", 320.0)
+                .column("state", "State", 130.0)
+                .column_format("published_by", "Published by", "uuid", 240.0)
+                .empty(
+                    "No known errors",
+                    "No known error has been published in this environment. A \
+                    known error is the documented workaround for a diagnosed \
+                    problem, and it is what lets a requester self-serve \
+                    instead of raising a ticket.",
+                )
+        }
+        "clusters" => {
+            Resource::new("clusters", "Recurrence clusters", "/v1/admin/clusters")
+                .column("label", "Label", 300.0)
+                .column("size", "Incidents", 110.0)
+                .column("state", "State", 130.0)
+                .empty(
+                    "No clusters",
+                    "No recurrence has been detected in this environment. A \
+                    cluster forms when closed incidents look alike, and it is \
+                    the evidence that a problem exists rather than a run of \
+                    bad luck.",
+                )
+        }
+        // The route is checked against PAGES before this is called.
+        _ => resource_for(PAGES[0].0),
+    }
+}
 
 /// Render one page definition.
 ///
 /// An unknown route is a 404 rather than a blank page, because Dash builds its
-/// sidebar from the same list and a route that is not in it is a bug rather than a
-/// user gesture.
+/// sidebar from the same list, so a route outside it is a bug and not a user
+/// gesture.
 #[utoipa::path(get, path = "/v1/admin/ui/{page}", tag = "admin",
     params(("page" = String, Path, description = "Page route")),
     responses(
@@ -80,77 +141,134 @@ pub async fn render_page(
         ));
     };
 
-    Ok(Json(AdminUiResponse::Page {
-        page: page_for(&page, label),
-    }))
+    let definition = AdminUiPage::new(label)
+        .resource(resource_for(&page))
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+        // The policy plane is shared across the platform, so every admin page
+        // links to the same editor rather than reimplementing it.
+        .action(Action::link("Policy", "policy-sets"));
+
+    Ok(Json(AdminUiResponse::Page { page: definition }))
 }
 
-/// Build the page definition for one route.
+/// The table each admin resource reads.
 ///
-/// The empty state names the data endpoint the page reads, so an operator looking
-/// at an empty screen knows what to populate rather than only that it is empty.
-fn page_for(route: &str, label: &str) -> AdminUiPage {
-    let body = match route {
-        "problems" => empty_state(
-            "Problems",
-            "Investigated causes behind recurring incidents.",
-            "/v1/problems",
-        ),
-        "known-errors" => empty_state(
-            "Known errors",
-            "Published workarounds an agent may offer at triage.",
-            "/v1/known-errors",
-        ),
-        "clusters" => empty_state(
-            "Clusters",
-            "Incidents that look like each other, awaiting a decision to become a problem.",
-            "/v1/clusters",
-        ),
-        _ => empty_state(
-            "Nothing here yet",
-            "This page has no content in this environment.",
-            "/v1/health",
-        ),
+/// Kept beside the declaration so a route and its storage cannot drift apart; a
+/// resource with no table is a 404 rather than an empty list, because an empty
+/// list claims the environment has no rows.
+const RESOURCE_TABLES: &[(&str, &str)] = &[
+    ("problems", "problem.problems"),
+    ("known-errors", "problem.known_errors"),
+    ("clusters", "problem.clusters"),
+];
+
+/// Serve one admin resource as rows for the page's data table.
+///
+/// Answers `{ "data": [ ... ] }` - the envelope the renderer's row loader reads -
+/// projected to exactly the columns the page declares, so the table never has to
+/// guess at a field name.
+#[utoipa::path(get, path = "/v1/admin/{resource}", tag = "admin",
+    params(("resource" = String, Path, description = "Resource key")),
+    responses(
+        (status = 200, description = "The rows, wrapped in a data envelope"),
+        (status = 404, description = "No such resource"),
+    ),
+    security(("serv8:problem:admin" = [])))]
+pub async fn render_rows(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(resource): Path<String>,
+) -> Result<Json<Rows>, (StatusCode, String)> {
+    let a =
+        crate::auth::verify_cert_or_token(&state.workload_registry, &state.shell_config, &headers)
+            .await?;
+    let env_id = crate::auth::require_request_env(&headers, &a)?;
+    crate::policy::require(
+        &state.policy,
+        &a,
+        &headers,
+        sentin8::shield::EvalTarget::new("serv8:problem:admin"),
+    )
+    .await?;
+
+    if !RESOURCE_TABLES.iter().any(|(key, _)| *key == resource) {
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("no admin resource named '{resource}'"),
+        ));
+    }
+
+    // A transaction is REQUIRED: `set_tenant_context` sets the RLS context with
+    // `set_config(..., true)` - transaction-local - so on an autocommit pooled
+    // connection the context evaporates before the first statement and the read
+    // sees nothing.
+    let mut conn = state.pool.begin().await.map_err(err_db)?;
+    crate::store::set_tenant_context(&mut conn, env_id, &a)
+        .await
+        .map_err(err_db)?;
+
+    // Taken as JSON so a column the renderer formats keeps its own type - a
+    // timestamp stays a timestamp - instead of being stringified here and
+    // re-parsed on screen.
+    let rows: Vec<Value> = match resource.as_str() {
+        "problems" => {
+            let rows: Vec<Value> = sqlx::query_scalar(
+                "SELECT to_jsonb(t) FROM (
+                     SELECT id, title, state, occurrence_count
+                       FROM problem.problems
+                      WHERE env_id = $1
+                      ORDER BY created_at DESC
+                      LIMIT 200
+                 ) t",
+            )
+            .bind(env_id)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(err_db)?;
+            rows
+        }
+        "known-errors" => {
+            let rows: Vec<Value> = sqlx::query_scalar(
+                "SELECT to_jsonb(t) FROM (
+                     SELECT id, symptom, state, published_by
+                       FROM problem.known_errors
+                      WHERE env_id = $1
+                      ORDER BY created_at DESC
+                      LIMIT 200
+                 ) t",
+            )
+            .bind(env_id)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(err_db)?;
+            rows
+        }
+        "clusters" => {
+            let rows: Vec<Value> = sqlx::query_scalar(
+                "SELECT to_jsonb(t) FROM (
+                     SELECT id, label, size, state
+                       FROM problem.clusters
+                      WHERE env_id = $1
+                      ORDER BY created_at DESC
+                      LIMIT 200
+                 ) t",
+            )
+            .bind(env_id)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(err_db)?;
+            rows
+        }
+        other => {
+            return Err((
+                StatusCode::NOT_FOUND,
+                format!("no admin resource named '{other}'"),
+            ))
+        }
     };
+    conn.commit().await.map_err(err_db)?;
 
-    AdminPage::new(label)
-        .widget(SduiWidget::Container(WidgetContainer {
-            direction: Default::default(),
-            spacing: 16.0,
-            padding: 0.0,
-            children: vec![body],
-        }))
-        .action(AdminUiAction {
-            label: "Policy".to_string(),
-            action_type: AdminUiActionType::Link,
-            route: Some("policy-sets".to_string()),
-            endpoint: None,
-            icon: Some("0xe8b8".to_string()),
-        })
-        .build()
-}
-
-/// An empty state, as the one widget every page starts with.
-fn empty_state(title: &str, explanation: &str, data_endpoint: &str) -> SduiWidget {
-    SduiWidget::Card(WidgetCard {
-        title: Some(title.to_string()),
-        subtitle: None,
-        children: vec![
-            SduiWidget::Text(WidgetText {
-                text: explanation.to_string(),
-                text_type: WidgetTextType::Body,
-                align: Default::default(),
-                max_lines: None,
-            }),
-            SduiWidget::Text(WidgetText {
-                text: format!("This page reads {data_endpoint}."),
-                text_type: WidgetTextType::Caption,
-                align: Default::default(),
-                max_lines: None,
-            }),
-        ],
-        actions: Vec::new(),
-    })
+    Ok(Json(Rows::new(rows)))
 }
 
 #[cfg(test)]
@@ -159,10 +277,10 @@ mod tests {
 
     #[test]
     fn every_declared_page_renders_a_definition() {
-        // A route the sidebar offers but the renderer refuses is an admin console
-        // with a dead entry in it.
         for (route, label) in PAGES {
-            let page = page_for(route, label);
+            let page = AdminUiPage::new(label)
+                .resource(resource_for(route))
+                .expect("every declared page validates");
             assert_eq!(page.title, *label);
             assert!(
                 !page.widgets.is_empty(),
@@ -172,29 +290,76 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_page_names_the_endpoint_it_would_read() {
-        // The empty state is the most-read state in any admin console, because it
-        // is the one every environment starts in.
-        let (route, label) = PAGES[0];
-        let rendered = serde_json::to_string(&page_for(route, label)).expect("a page serializes");
-        assert!(rendered.contains("This page reads /v1/"));
+    fn every_page_declares_a_resource_the_loader_can_read() {
+        // The check that keeps a page from pointing a table at a bare-array
+        // route, which the renderer turns into one row of empty cells.
+        for (route, _) in PAGES {
+            assert_eq!(
+                resource_for(route).validate(),
+                Ok(()),
+                "route {route} declares a resource the renderer cannot load"
+            );
+        }
     }
 
     #[test]
-    fn the_policy_action_is_offered_from_every_page() {
-        // Policy administration is reachable without knowing a URL, which is the
-        // difference between a feature and a rumour.
-        for (route, label) in PAGES {
-            let page = page_for(route, label);
-            assert_eq!(page.actions.len(), 1);
-            assert_eq!(page.actions[0].route.as_deref(), Some("policy-sets"));
+    fn every_page_has_a_table() {
+        // A page whose resource has no table would answer 404 on open, which
+        // reads as a broken page rather than an empty one.
+        for (route, _) in PAGES {
+            assert!(
+                RESOURCE_TABLES.iter().any(|(key, _)| key == route),
+                "route {route} has no row source"
+            );
+        }
+        for (route, _) in RESOURCE_TABLES {
+            assert!(
+                PAGES.iter().any(|(p, _)| p == route),
+                "resource {route} has no page"
+            );
+        }
+    }
+
+    #[test]
+    fn the_resource_endpoint_matches_the_served_route() {
+        // Every page promises `/v1/admin/{route}`; `render_rows` must answer it.
+        for (route, _) in PAGES {
+            assert_eq!(
+                resource_for(route).data_endpoint,
+                format!("/v1/admin/{route}")
+            );
+        }
+    }
+
+    #[test]
+    fn every_table_identifies_its_row() {
+        // A row an operator cannot name is a row they cannot act on.
+        for (route, id_key) in [
+            ("problems", "title"),
+            ("known-errors", "symptom"),
+            ("clusters", "label"),
+        ] {
+            let r = resource_for(route);
+            assert!(
+                r.columns.iter().any(|c| c.key == id_key),
+                "route {route} has no {id_key} column"
+            );
+        }
+    }
+
+    #[test]
+    fn the_empty_state_explains_what_would_be_here() {
+        for (route, _) in PAGES {
+            let r = resource_for(route);
+            assert!(
+                r.empty_body.len() > 20,
+                "route {route} empty state does not explain itself"
+            );
         }
     }
 
     #[test]
     fn the_declared_routes_are_unique() {
-        // Two pages on one route means the second is unreachable and the first is
-        // whichever Dash happened to render.
         let mut seen = std::collections::HashSet::new();
         for (route, _) in PAGES {
             assert!(seen.insert(*route), "route {route} is declared twice");

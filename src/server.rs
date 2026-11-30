@@ -58,6 +58,7 @@ pub fn routes(router: axum::Router<AppState>) -> axum::Router<AppState> {
             get(crate::status::operational_status),
         )
         .route("/v1/admin/ui/{page}", get(crate::admin::render_page))
+        .route("/v1/admin/{resource}", get(crate::admin::render_rows))
         .route("/v1/problems", get(handlers::list_problems))
         .route("/v1/problems/{id}/confirm", post(handlers::confirm_problem))
         .route("/v1/known-errors", post(handlers::draft_known_error))
